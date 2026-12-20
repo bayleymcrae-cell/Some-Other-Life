@@ -43,6 +43,10 @@ const DETAIL: {label:string;key:string;area?:boolean}[] = [
 const today = () => new Intl.DateTimeFormat("en-CA",{year:"numeric",month:"2-digit",day:"2-digit",timeZone:"Australia/Brisbane"}).format(new Date());
 const currency = (v:unknown) => v === null || v === undefined || v === "" || Number.isNaN(Number(v)) ? "Unconfirmed" : "US$"+Number(v).toFixed(2);
 const safe = (v:unknown) => String(v ?? "");
+function isWorkspace(value: unknown): value is Workspace {
+ if(typeof value!=="object"||value===null||!("suppliers" in value)||!Array.isArray(value.suppliers))return false;
+ return value.suppliers.every((item:unknown)=>typeof item==="object"&&item!==null&&"id" in item&&typeof item.id==="string"&&"name" in item&&typeof item.name==="string"&&"email" in item&&typeof item.email==="string"&&"status" in item&&typeof item.status==="string");
+}
 const empty:Workspace = {brand:"SOME OTHER LIFE",packVersion:"REV B — 16 NOV 2026",sourceEmail:"someotherlifetm@gmail.com",suppliers:[]};
 const first = (s:Supplier) => s.sampleLanded==null ? Infinity : Number(s.sampleLanded);
 function metricRank(s:Supplier) {
@@ -75,6 +79,7 @@ async function docsDelete(id:string){const d=await docsDB();return new Promise<v
 export default function DevClient(){
  const [data,setData]=useState<Workspace|null>(null);
  const [loaded,setLoaded]=useState(false);
+ const [connected,setConnected]=useState(false);
  const [saveStatus,setSaveStatus]=useState("Connecting to private workspace…");
  const [tab,setTab]=useState("overview");
  const [selected,setSelected]=useState("");
@@ -90,13 +95,13 @@ export default function DevClient(){
  const fileInput=useRef<HTMLInputElement>(null);
  useEffect(()=>{
    let cancelled=false;
-   fetch("/api/dev/data",{cache:"no-store",credentials:"same-origin"}).then(async res=>{if(!res.ok)throw new Error("Private DB unavailable");const d=await res.json();if(!cancelled){setData(d);setLoaded(true);setSaveStatus("Private workspace connected")}})
+   fetch("/api/dev/data",{cache:"no-store",credentials:"same-origin"}).then(async res=>{if(!res.ok)throw new Error("Private DB unavailable");const d:unknown=await res.json();if(!isWorkspace(d))throw new Error("Invalid workspace response");if(!cancelled){setData(d);setConnected(true);setLoaded(true);setSaveStatus("Private workspace connected")}})
      .catch(()=>{if(!cancelled){setData(empty);setLoaded(true);setSaveStatus("Database unavailable — export any changes before leaving")}});
    docsAll().then(setDocuments).catch(()=>{});
    return()=>{cancelled=true};
  },[]);
  useEffect(()=>{
-   if(!loaded||!data)return;
+   if(!loaded||!data||!connected)return;
    const timer=setTimeout(()=>{
      const payload=JSON.stringify(data);
      queue.current=queue.current.catch(()=>{}).then(async()=>{
@@ -106,7 +111,7 @@ export default function DevClient(){
      }).catch(()=>setSaveStatus("Save failed — export a backup"));
    },850);
    return()=>clearTimeout(timer);
- },[data,loaded]);
+ },[data,loaded,connected]);
  const supplier=data?.suppliers.find(s=>s.id===selected)||null;
  const ranked=useMemo(()=>[...(data?.suppliers||[])].filter(s=>Number.isFinite(first(s)) && !["bounced","rejected"].includes(s.status)).sort((a,b)=>metricRank(b)-metricRank(a)||first(a)-first(b)),[data]);
  const visible=(data?.suppliers||[]).filter(s=>(s.name+" "+s.email+" "+s.status).toLowerCase().includes(filter.toLowerCase())).sort((a,b)=>a.name.localeCompare(b.name));
@@ -119,7 +124,7 @@ export default function DevClient(){
    const workspace=parsed.state&&Array.isArray(parsed.state.suppliers)?parsed.state:parsed;
    if(!Array.isArray(workspace.suppliers)||workspace.suppliers.some((x:Supplier)=>!x.id||!x.name))throw new Error("Invalid workspace");
    if(data?.suppliers.length&&!confirm("Replace current supplier records with this import? Export a backup first."))return;
-   setData({...workspace,brand:"SOME OTHER LIFE"});setSelected("");setTab("overview");setSaveStatus("Import loaded — saving securely");
+   setData({...workspace,brand:"SOME OTHER LIFE"});setSelected("");setTab("overview");setSaveStatus(connected?"Import loaded — saving securely":"Offline import — export a backup before leaving");
  }catch{alert("This file must be the private Supplier Studio JSON import or a Studio backup.")}finally{if(importInput.current)importInput.current.value=""}}
  function exportData(){if(!data)return;const blob=new Blob([JSON.stringify({format:"SOL_SUPPLIER_STUDIO_BACKUP_V1",exportedAt:new Date().toISOString(),state:data},null,2)],{type:"application/json"});const u=URL.createObjectURL(blob);const a=document.createElement("a");a.href=u;a.download="SOME_OTHER_LIFE_supplier_backup_"+today()+".json";a.click();setTimeout(()=>URL.revokeObjectURL(u),10000)}
  async function uploadDocs(files:FileList|null){if(!files)return;setBusy(true);try{for(const f of Array.from(files)){if(f.size>25*1024*1024)continue;await docsPut({id:"doc_"+Date.now()+"_"+Math.random().toString(36).slice(2),owner:docOwner,name:f.name,category:docOwner==="_master"?"Manufacturer pack":"Supplier evidence",blob:f,date:today(),size:f.size})}setDocuments(await docsAll())}catch{alert("File storage unavailable on this device.")}setBusy(false);if(fileInput.current)fileInput.current.value=""}
